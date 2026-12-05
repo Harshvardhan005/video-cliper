@@ -103,7 +103,7 @@ def main():
     proc_parser.add_argument("--duration", "-d", choices=["short", "medium", "long", "extended"], default="medium")
     proc_parser.add_argument("--preset", "-p", choices=["hormozi", "minimal", "podcast", "gaming", "cinematic"], default="hormozi")
     proc_parser.add_argument("--max-clips", "-n", type=int, default=5, help="Maximum number of clips")
-    proc_parser.add_argument("--layout", "-l", choices=["smart_auto", "face_crop", "blurred_bg", "split_screen"], default="smart_auto")
+    proc_parser.add_argument("--layout", "-l", choices=["smart_auto", "gamer_facecam", "face_crop", "blurred_bg", "split_screen"], default="smart_auto")
     proc_parser.add_argument("--model-size", choices=["tiny", "base", "small", "medium", "large-v3"], default="tiny")
     proc_parser.add_argument("--device", choices=["auto", "cuda", "cpu"], default="auto")
 

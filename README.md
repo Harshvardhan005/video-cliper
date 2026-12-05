@@ -19,6 +19,7 @@ AutoClip AI accepts virtually any long-form video source (YouTube URLs, direct l
   - **Minimalist Modern White**: Sleek white typography with subtle drop-shadow.
 - **Creator Watermark Engine**: Automatically applies creator branding (default: `@BallQ_FC`) across all exported clips via synchronized ASS subtitle events and transparent PNG overlays.
 - **Intelligent 9:16 Video Reframing**:
+  - **Gamer Facecam + Gameplay PiP (`gamer_facecam`)**: Automatically detects the streamer's webcam via YuNet DNN + OBS border alignment, crops & frames the gamer in a top-center white-bordered Picture-in-Picture box (`552×392`) over tall centered gameplay (`1080×1184`) and blurred ambient borders.
   - **Blurred-Background Layout**: Aesthetic full-bleed blurred backdrop with centered 16:9 foreground for presentations, gaming, and screen recordings.
   - **Smart Face Crop**: Subject detection and camera motion smoothing (Exponential Moving Average) to follow active speakers.
   - **Split-Screen Layout**: Multi-speaker / podcast format.

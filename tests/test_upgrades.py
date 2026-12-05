@@ -3,7 +3,9 @@ import sys
 import unittest
 
 sys.path.insert(0, os.path.abspath("."))
+from src.face_tracker import FaceTracker, GamerFacecamRegion
 from src.live_stream_monitor import LiveStreamClipperDaemon
+from src.smart_crop import SmartCropper
 
 class TestUpgrades(unittest.TestCase):
     def setUp(self):
@@ -69,6 +71,21 @@ class TestUpgrades(unittest.TestCase):
             self.assertTrue(os.path.exists(out_png))
             self.assertTrue(os.path.getsize(out_png) > 1000)
             os.remove(out_png)
+
+    def test_gamer_facecam_pip_filter(self):
+        cropper = SmartCropper()
+        region = GamerFacecamRegion(
+            x=1400, y=120, w=480, h=340,
+            face_cx=1640.0, face_cy=260.0, face_w=160, face_h=200,
+            confidence=0.95, is_corner_cam=True
+        )
+        vf = cropper.build_gamer_facecam_filter(region)
+        self.assertIn("overlay=0:388", vf)
+        self.assertIn("overlay=264:186", vf)
+        self.assertIn("pad=552:392:4:4:color=white", vf)
+
+        tracker = FaceTracker()
+        self.assertTrue(os.path.exists(tracker.yunet_model))
 
 if __name__ == "__main__":
     unittest.main()

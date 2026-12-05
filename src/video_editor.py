@@ -90,15 +90,17 @@ class VideoEditor:
         )
 
         # 2. Append ASS subtitle burning filter & watermark
+        is_pip_layout = "overlay=264:186" in crop_filter
+        wm_y = 1625 if is_pip_layout else None
         video_filters = [crop_filter]
         temp_wm_ass = None
         if burn_captions and ass_caption_path and os.path.isfile(ass_caption_path):
-            self.watermark_mgr.inject_into_ass_file(ass_caption_path, clip_duration=duration)
+            self.watermark_mgr.inject_into_ass_file(ass_caption_path, clip_duration=duration, custom_y=wm_y)
             escaped_ass = os.path.abspath(ass_caption_path).replace("\\", "/").replace(":", "\\:")
             video_filters.append(f"ass='{escaped_ass}'")
         elif self.watermark_mgr.enabled and self.watermark_mgr.text:
             temp_wm_ass = os.path.join(os.path.dirname(output_clip_path), "temp_wm.ass")
-            wm_style, wm_event = self.watermark_mgr.get_ass_style_and_event(clip_duration=duration)
+            wm_style, wm_event = self.watermark_mgr.get_ass_style_and_event(clip_duration=duration, custom_y=wm_y)
             wm_content = f"""[Script Info]
 Title: Watermark
 ScriptType: v4.00+

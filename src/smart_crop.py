@@ -10,7 +10,7 @@ Calculates crop geometries and generates FFmpeg filter expressions for:
 import logging
 from typing import Dict, List, Optional, Tuple
 
-from src.face_tracker import FaceTracker
+from src.face_tracker import FaceTracker, GamerFacecamRegion
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +28,42 @@ class SmartCropper:
         self.target_height = target_height
         self.face_tracker = face_tracker or FaceTracker()
 
+    @staticmethod
+    def build_gamer_facecam_filter(
+        facecam: GamerFacecamRegion,
+        target_width: int = 1080,
+        target_height: int = 1920
+    ) -> str:
+        """
+        Builds a gamer Picture-in-Picture 9:16 FFmpeg filter:
+        - Full-bleed blurred background (1080x1920)
+        - Large centered gameplay frame (1080x1184 at y=388..1572)
+        - Top-center white-bordered gamer facecam box (544x384 + 4px white border at y=186..578)
+        """
+        cam_inner_w, cam_inner_h = 544, 384
+        border = 4
+        cam_outer_w = cam_inner_w + (border * 2)
+        cam_outer_h = cam_inner_h + (border * 2)
+        cam_x = (target_width - cam_outer_w) // 2  # 264
+        cam_y = 186
+
+        game_w, game_h = target_width, 1184
+        game_y = 388
+
+        return (
+            f"split=3[bg][game][cam];"
+            f"[bg]scale={target_width}:{target_height}:force_original_aspect_ratio=increase,"
+            f"crop={target_width}:{target_height},boxblur=25:5,eq=brightness=-0.15,setsar=1[blurred];"
+            f"[game]scale={game_w}:{game_h}:force_original_aspect_ratio=increase,"
+            f"crop={game_w}:{game_h}:(iw-{game_w})/2:(ih-{game_h})/2,setsar=1[gameplay];"
+            f"[cam]crop={facecam.w}:{facecam.h}:{facecam.x}:{facecam.y},"
+            f"scale={cam_inner_w}:{cam_inner_h}:force_original_aspect_ratio=increase,"
+            f"crop={cam_inner_w}:{cam_inner_h}:(iw-{cam_inner_w})/2:(ih-{cam_inner_h})/2,"
+            f"pad={cam_outer_w}:{cam_outer_h}:{border}:{border}:color=white,setsar=1[facecam];"
+            f"[blurred][gameplay]overlay=0:{game_y}[with_game];"
+            f"[with_game][facecam]overlay={cam_x}:{cam_y}"
+        )
+
     def build_crop_filter(
         self,
         video_path: str,
@@ -35,7 +71,7 @@ class SmartCropper:
         end_time: float,
         source_width: int,
         source_height: int,
-        layout_mode: str = "smart_auto"  # "smart_auto", "face_crop", "blurred_bg", "split_screen"
+        layout_mode: str = "smart_auto"  # "smart_auto", "gamer_facecam", "face_crop", "blurred_bg", "split_screen"
     ) -> str:
         """
         Produces an FFmpeg video filter (-vf) string for 1080x1920 output.
@@ -47,10 +83,26 @@ class SmartCropper:
         if abs(source_aspect - target_aspect) < 0.05:
             return f"scale={self.target_width}:{self.target_height}:force_original_aspect_ratio=decrease,pad={self.target_width}:{self.target_height}:(ow-iw)/2:(oh-ih)/2"
 
-        # Determine mode
-        if layout_mode == "smart_auto":
-            # For wide 16:9 videos, default to smart face crop with fallback to blurred background
-            layout_mode = "face_crop"
+        # Auto-detect corner gamer facecam first in gamer_facecam or smart_auto mode
+        if layout_mode in ("gamer_facecam", "smart_auto"):
+            facecam = self.face_tracker.detect_gamer_facecam(
+                video_path=video_path,
+                start_time=start_time,
+                end_time=end_time,
+                source_width=source_width,
+                source_height=source_height
+            )
+            if facecam is not None and (layout_mode == "gamer_facecam" or facecam.is_corner_cam):
+                logger.info(f"Using Gamer Facecam + Gameplay PiP layout ({facecam.w}x{facecam.h} @ {facecam.x},{facecam.y}).")
+                return self.build_gamer_facecam_filter(
+                    facecam=facecam,
+                    target_width=self.target_width,
+                    target_height=self.target_height
+                )
+            if layout_mode == "smart_auto":
+                layout_mode = "face_crop"
+            else:
+                layout_mode = "blurred_bg"
 
         if layout_mode == "face_crop":
             # In landscape (e.g. 1920x1080), crop window height matches source_height (1080)

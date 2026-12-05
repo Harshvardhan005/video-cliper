@@ -26,8 +26,10 @@ from typing import Any, Dict, List, Optional, Tuple
 from PIL import Image, ImageDraw, ImageFont
 
 sys.path.insert(0, os.path.abspath("."))
+from src.face_tracker import FaceTracker, GamerFacecamRegion
 from src.media_inspector import MediaInspector
 from src.quality_control import QualityControl
+from src.smart_crop import SmartCropper
 from src.transcription import Transcriber
 from src.transliteration import to_hinglish, transliterate_word, is_devanagari
 from src.watermark import WatermarkManager
@@ -92,13 +94,15 @@ class LiveStreamClipperDaemon:
         output_dir: str = "final_clips",
         temp_dir: str = "temp_work",
         capture_duration_sec: int = 120,
-        clip_target_duration_sec: int = 34
+        clip_target_duration_sec: int = 34,
+        layout_mode: str = "gamer_facecam"
     ):
         self.stream_url = stream_url
         self.output_dir = output_dir
         self.temp_dir = temp_dir
         self.capture_duration_sec = capture_duration_sec
         self.clip_target_duration_sec = clip_target_duration_sec
+        self.layout_mode = layout_mode
         self.processed_log_file = os.path.join(temp_dir, "processed_stream_intervals.json")
 
         os.makedirs(output_dir, exist_ok=True)
@@ -108,6 +112,9 @@ class LiveStreamClipperDaemon:
         self.qc = QualityControl(inspector=self.inspector, ffmpeg_path=FFMPEG)
         self.transcriber = Transcriber(model_size="tiny", device="cpu", compute_type="int8")
         self.watermark_mgr = WatermarkManager()
+        self.face_tracker = FaceTracker()
+        self.smart_cropper = SmartCropper(face_tracker=self.face_tracker)
+        self.cached_facecam: Optional[GamerFacecamRegion] = None
         self.history = self._load_history()
 
     def _load_history(self) -> List[Dict]:
@@ -681,7 +688,13 @@ class LiveStreamClipperDaemon:
         img.save(output_png_path)
         return output_png_path
 
-    def generate_dialogue_ass(self, words: List[Dict], ass_path: str, include_dialogue: bool = False) -> str:
+    def generate_dialogue_ass(
+        self,
+        words: List[Dict],
+        ass_path: str,
+        include_dialogue: bool = False,
+        watermark_y: Optional[int] = None
+    ) -> str:
         """Generates synchronized ASS subtitles with @BallQ_FC watermark (dialogue captions can be toggled)."""
         header = """[Script Info]
 Title: Live Stream Dialogue Captions
@@ -734,7 +747,10 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                     events.append(f"Dialogue: 0,{sec_to_ass(w_start)},{sec_to_ass(w_end)},Default,,0,0,0,,{dialogue_text}")
 
         # Inject creator watermark (@BallQ_FC)
-        wm_style, wm_event = self.watermark_mgr.get_ass_style_and_event(clip_duration=3600.0)
+        wm_style, wm_event = self.watermark_mgr.get_ass_style_and_event(
+            clip_duration=3600.0,
+            custom_y=watermark_y
+        )
         if wm_style:
             header = header.replace("[Events]", f"{wm_style}\n\n[Events]")
             events.insert(0, wm_event)
@@ -750,21 +766,40 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         duration: float,
         banner_png: str,
         ass_path: str,
-        output_mp4: str
+        output_mp4: str,
+        facecam: Optional[GamerFacecamRegion] = None
     ) -> bool:
         """
         Renders 1080x1920 60fps vertical short with NVENC hardware encoding.
-        Uses sample-accurate output seeking (-i ... -ss ... -t ...) and resets PTS
-        so that the video never freezes at the start and audio never cuts out prematurely.
+        When `facecam` is provided, renders the gamer Picture-in-Picture layout:
+        - Blurred 1080x1920 canvas
+        - Tall centered gameplay (1080x1184 at y=388..1572)
+        - Top-center white-bordered gamer facecam box (544x384 + 4px border at y=186..578)
+        - Yellow & white title banner placed neatly below facecam box (y=582)
+        - @BallQ_FC watermark cleanly positioned below gameplay
         """
         escaped_ass = os.path.abspath(ass_path).replace("\\", "/").replace(":", "\\:")
-        filter_complex = (
-            f"[0:v]setpts=PTS-STARTPTS,split=2[bg][fg];"
-            f"[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=25:5,eq=brightness=-0.15[blurred];"
-            f"[fg]scale=1080:608:flags=lanczos[sharp_fg];"
-            f"[blurred][sharp_fg]overlay=0:656[with_fg];"
-            f"[with_fg][1:v]overlay=0:150,fps=60,ass='{escaped_ass}'"
-        )
+        if facecam is not None:
+            filter_complex = (
+                f"[0:v]setpts=PTS-STARTPTS,split=3[bg][game][cam];"
+                f"[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=25:5,eq=brightness=-0.15,setsar=1[blurred];"
+                f"[game]scale=1080:1184:force_original_aspect_ratio=increase,crop=1080:1184:(iw-1080)/2:(ih-1184)/2,setsar=1[gameplay];"
+                f"[cam]crop={facecam.w}:{facecam.h}:{facecam.x}:{facecam.y},"
+                f"scale=544:384:force_original_aspect_ratio=increase,"
+                f"crop=544:384:(iw-544)/2:(ih-384)/2,"
+                f"pad=552:392:4:4:color=white,setsar=1[facecam];"
+                f"[blurred][gameplay]overlay=0:388[with_game];"
+                f"[with_game][facecam]overlay=264:186[with_cam];"
+                f"[with_cam][1:v]overlay=0:555,fps=60,ass='{escaped_ass}'"
+            )
+        else:
+            filter_complex = (
+                f"[0:v]setpts=PTS-STARTPTS,split=2[bg][fg];"
+                f"[bg]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=25:5,eq=brightness=-0.15[blurred];"
+                f"[fg]scale=1080:608:flags=lanczos[sharp_fg];"
+                f"[blurred][sharp_fg]overlay=0:656[with_fg];"
+                f"[with_fg][1:v]overlay=0:150,fps=60,ass='{escaped_ass}'"
+            )
         af = "asetpts=PTS-STARTPTS,loudnorm=I=-14:LRA=7:tp=-1.5,alimiter=limit=-1.0dB:attack=5:release=50"
 
         cmd = [
@@ -859,6 +894,29 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
             clip_filename = f"viral_clip_{clip_id}_{timestamp_str}.mp4"
             output_mp4 = os.path.join(self.output_dir, clip_filename)
 
+            # UPGRADE 5: Detect gamer facecam for PiP layout
+            facecam_region: Optional[GamerFacecamRegion] = None
+            if self.layout_mode in ("gamer_facecam", "auto"):
+                try:
+                    meta = self.inspector.inspect(raw_buffer)
+                    src_w, src_h = meta.width, meta.height
+                except Exception:
+                    src_w, src_h = 0, 0
+                facecam_region = self.face_tracker.detect_gamer_facecam(
+                    video_path=raw_buffer,
+                    start_time=snapped_start,
+                    end_time=snapped_end,
+                    source_width=src_w,
+                    source_height=src_h,
+                    ffmpeg_path=FFMPEG
+                )
+                if facecam_region is not None:
+                    if facecam_region.confidence >= 0.35 and facecam_region.is_corner_cam:
+                        self.cached_facecam = facecam_region
+                elif self.cached_facecam is not None:
+                    facecam_region = self.cached_facecam
+                    logger.info("Using cached stream gamer facecam coordinates for continuity.")
+
             # UPGRADE 4: Dynamic Quote Hook Extractor
             style_type, lines, title_text = self.extract_dynamic_quote_hook(
                 clip_id=clip_id,
@@ -866,14 +924,24 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 words=snapped_words
             )
             banner_png = os.path.join(self.temp_dir, f"hook_{clip_id}.png")
-            self.render_screenshot_style_banner(style_type, lines, banner_png)
+            banner_height = 260 if facecam_region is not None else 360
+            self.render_screenshot_style_banner(style_type, lines, banner_png, height=banner_height)
 
             # Generate watermark ASS without dialogue captions (captions paused as requested)
             ass_path = os.path.join(self.temp_dir, f"captions_{clip_id}.ass")
-            self.generate_dialogue_ass(snapped_words, ass_path, include_dialogue=False)
+            wm_y = 1625 if facecam_region is not None else None
+            self.generate_dialogue_ass(snapped_words, ass_path, include_dialogue=False, watermark_y=wm_y)
 
             # Render vertical clip
-            success = self.render_vertical_clip(raw_buffer, snapped_start, clip_duration, banner_png, ass_path, output_mp4)
+            success = self.render_vertical_clip(
+                raw_buffer,
+                snapped_start,
+                clip_duration,
+                banner_png,
+                ass_path,
+                output_mp4,
+                facecam=facecam_region
+            )
             if not success:
                 logger.error(f"Failed to render clip {clip_filename}.")
                 continue
@@ -925,9 +993,10 @@ def main():
     parser = argparse.ArgumentParser(description="Autonomous Upgraded Live Stream Clipper")
     parser.add_argument("--url", default="https://www.youtube.com/live/jSZK6H7AgBI", help="Live stream URL to monitor and clip")
     parser.add_argument("--max-cycles", type=int, default=1, help="Number of clipping cycles to run")
+    parser.add_argument("--layout", choices=["gamer_facecam", "auto", "classic"], default="gamer_facecam", help="9:16 layout style")
     args = parser.parse_args()
 
-    clipper = LiveStreamClipperDaemon(stream_url=args.url)
+    clipper = LiveStreamClipperDaemon(stream_url=args.url, layout_mode=args.layout)
 
     logger.info(f"Executing continuous live stream clipper on: {args.url}")
     cycle = 0

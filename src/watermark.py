@@ -56,7 +56,11 @@ class WatermarkManager:
         else:
             return (width // 2, 1285)
 
-    def get_ass_style_and_event(self, clip_duration: float = 3600.0) -> Tuple[str, str]:
+    def get_ass_style_and_event(
+        self,
+        clip_duration: float = 3600.0,
+        custom_y: Optional[int] = None
+    ) -> Tuple[str, str]:
         """
         Returns the ASS Style definition and Dialogue event for burning the watermark.
         """
@@ -75,6 +79,8 @@ class WatermarkManager:
         )
 
         cx, cy = self.get_coordinates()
+        if custom_y is not None:
+            cy = custom_y
         # Convert duration to ASS timestamp (H:MM:SS.cs)
         hours = int(clip_duration // 3600)
         minutes = int((clip_duration % 3600) // 60)
@@ -87,7 +93,12 @@ class WatermarkManager:
         )
         return style_line, dialogue_line
 
-    def inject_into_ass_file(self, ass_file_path: str, clip_duration: float = 3600.0) -> bool:
+    def inject_into_ass_file(
+        self,
+        ass_file_path: str,
+        clip_duration: float = 3600.0,
+        custom_y: Optional[int] = None
+    ) -> bool:
         """
         Injects the watermark style and dialogue event into an existing ASS subtitle file.
         """
@@ -100,7 +111,7 @@ class WatermarkManager:
         if f"Style: Watermark" in content or self.text in content:
             return True  # Already injected
 
-        style_line, dialogue_line = self.get_ass_style_and_event(clip_duration)
+        style_line, dialogue_line = self.get_ass_style_and_event(clip_duration, custom_y=custom_y)
         if not style_line:
             return False
 

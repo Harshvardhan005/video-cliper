@@ -38,6 +38,7 @@ logs/*
 !logs/.gitkeep
 models/*
 !models/.gitkeep
+!models/face_detection_yunet_2023mar.onnx
 final_clips/*.mp4
 !final_clips/manifest.json
 *.mp4
